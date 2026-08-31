@@ -1,0 +1,53 @@
+name: Website Uptime Monitor
+
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+jobs:
+  check-uptime:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+
+    steps:
+      - name: Probe All Target Sites
+        env:
+          # Reads from Repository Variables (use secrets.TARGET_SITES if stored as Secret)
+          TARGET_SITES: ${{ vars.TARGET_SITES }}
+        run: |
+          if [ -z "$TARGET_SITES" ]; then
+            echo "::error::TARGET_SITES configuration is empty."
+            exit 1
+          fi
+
+          FAILURES=0
+
+          # Normalize input: replace commas with spaces/newlines and read line-by-line
+          while IFS= read -r URL || [ -n "$URL" ]; do
+            # Trim whitespace
+            URL=$(echo "$URL" | xargs)
+            
+            # Skip empty lines or commented-out lines
+            if [[ -z "$URL" || "$URL" =~ ^# ]]; then
+              continue
+            fi
+
+            # Perform HTTP GET request: follow redirects (-L), 15s timeout
+            HTTP_STATUS=$(curl -s -L -o /dev/null -w "%{http_code}" --max-time 15 "$URL")
+
+            if [ "$HTTP_STATUS" -eq 200 ]; then
+              echo "✅ OK   [HTTP $HTTP_STATUS] -> $URL"
+            else
+              echo "❌ FAIL [HTTP $HTTP_STATUS] -> $URL"
+              echo "::error title=Uptime Failure::Target $URL failed with HTTP status $HTTP_STATUS"
+              FAILURES=$((FAILURES + 1))
+            fi
+          done <<< "$(echo "$TARGET_SITES" | tr ',' '\n')"
+
+          # Trigger workflow failure and alert email if any site is down
+          if [ "$FAILURES" -gt 0 ]; then
+            echo "----------------------------------------"
+            echo "Total failed endpoints: $FAILURES"
+            exit 1
+          fi
